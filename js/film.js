@@ -9,6 +9,7 @@
   const io = (t) => (t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
   const COL = { ink: [.078, .075, .067], bone: [.929, .906, .855], bottle: [.059, .239, .18], persimmon: [.949, .329, .176], butter: [.953, .784, .275] };
   const UI = { 'on-ink': '#EDE7DA', 'on-bone': '#141311', 'on-persimmon': '#141311', 'on-bottle': '#EDE7DA', 'on-butter': '#141311' };
+  const INV = { '#EDE7DA': '#141311', '#141311': '#EDE7DA' }; // text on a filled button is the opposite of the button
   const coarse = matchMedia('(pointer: coarse)').matches;
   const small = coarse || innerWidth < 820;
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -133,14 +134,24 @@
   let nameHalf = 3.5;
   function place(s, aspect, W, H) {
     const wide = aspect > 1, kind = s.place;
+    if (kind === 'name') {
+      // land exactly on the text name in the page: .name in film.css uses the same two sizes
+      const two = nameHalf < 2, fs = two ? Math.min(.179 * W, .13 * H) : Math.min(.0924 * W, .22 * H);
+      const em = two ? 151.2 / 520 * 2 : 161.2 / 420 * 2; // font size on the shape's canvas, in shape units
+      const mid = s.top > 0 ? (62 + s.top - 14) / 2 : H * .4;
+      return { off: [0, 1 - 2 * mid / H], scale: fs / (em * (wide ? H : W) / 2), spin: 0 };
+    }
     if (!wide && kind !== 'center' && s.top > 0) {
       // portrait: fit the shape into the free band between the top bar and the words, so they never overlap
       const bandTop = 62, h = Math.max(40, s.top - bandTop - 14);
-      const base = kind === 'name' ? .9 / nameHalf : kind === 'top' ? .52 : .6;
+      const base = kind === 'top' ? .52 : .6;
       const scale = Math.max(base * .4, Math.min(base, h / W * .94));
       return { off: [0, 1 - 2 * (bandTop + h / 2) / H], scale };
     }
-    if (kind === 'name') return { off: [0, wide ? .16 : .24], scale: (wide ? .86 * aspect : .9) / nameHalf, spin: 0 };
+    if (kind === 'top' && wide && s.top > 0) { // centre the monogram between the top bar and the headline
+      const h = Math.max(40, s.top - 62 - 14);
+      return { off: [0, 1 - 2 * (62 + h / 2) / H], scale: Math.min(.4, h / H * 2) };
+    }
     if (kind === 'top') return wide ? { off: [0, .42], scale: .4 } : { off: [0, .46], scale: .52 };
     if (kind === 'center') return { off: [0, 0], scale: wide ? .78 : .8 };
     return wide ? { off: [.47, 0], scale: .56 } : { off: [0, .4], scale: .6 };
@@ -168,9 +179,23 @@
   let prog = 0, playing = false, playY = 0, lastSet = -1, time = 0, last = 0, uiCol = '';
   const ptr = { x: 9, y: 9, sx: 0, sy: 0, on: false };
 
+  /* ---------- rest: a few seconds after the last touch the particles drift to a stop and drawing ends ---------- */
+  const REST_AFTER = 8000;
+  let awake = 1, touched = performance.now(), looping = false;
+  function wake() {
+    touched = performance.now();
+    if (looping || !html.classList.contains('ready')) return;
+    looping = true; last = 0; html.classList.remove('rest'); requestAnimationFrame(update);
+  }
+  ['scroll', 'wheel', 'touchstart', 'touchmove', 'pointermove', 'pointerdown', 'keydown', 'focusin', 'resize', 'pageshow'].forEach((ev) => addEventListener(ev, wake, { passive: true }));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
+
   function update(now) {
-    requestAnimationFrame(update);
-    const dt = Math.min(.05, (now - last) / 1000 || .016); last = now; time += dt;
+    const dt = Math.min(.05, (now - last) / 1000 || .016); last = now;
+    const active = playing || performance.now() - touched < REST_AFTER;
+    awake += ((active ? 1 : 0) - awake) * (1 - Math.exp(-dt * 2.4)); time += dt * awake;
+    if (active || awake > .01) requestAnimationFrame(update);
+    else { looping = false; html.classList.add('rest'); }
     const maxY = maxProg * unit;
 
     if (playing) {
@@ -196,8 +221,8 @@
         if (clip !== s.clip) { s.clip = clip; s.el.style.clipPath = clip; s.el.style.webkitClipPath = clip; }
         if (w > .5) front = s;
       }
-      if (s.block && W / H <= 1) { // where the words start, smoothed so the shape glides instead of jumping
-        const top = s.block.getBoundingClientRect().top + (s === lastScene ? 0 : parseFloat(s.el.style.getPropertyValue('--x') || 0) * H * .09);
+      if (s.block && (W / H <= 1 || s.place === 'name' || s.place === 'top')) { // where the words start, smoothed so the shape glides instead of jumping
+        const top = s.block.getBoundingClientRect().top + (s === lastScene ? 0 : parseFloat(s.el.style.getPropertyValue('--x') || 0) * H * (s.place === 'name' ? .16 : .09));
         s.top = s.top ? s.top + (top - s.top) * .12 : top;
       } else s.top = 0;
       for (const it of s.items) {
@@ -209,7 +234,7 @@
       }
     }
     scenes.forEach((s) => s.el.classList.toggle('front', s === front));
-    if (front.ui !== uiCol) { uiCol = front.ui; html.style.setProperty('--ui', uiCol); }
+    if (front.ui !== uiCol) { uiCol = front.ui; html.style.setProperty('--ui', uiCol); html.style.setProperty('--ui-inv', INV[uiCol]); }
 
     // player read-out
     seek.style.setProperty('--sp', (prog / maxProg).toFixed(4));
@@ -229,7 +254,8 @@
       const aspect = W / H, e = io(m), pa = place(a, aspect, W, H), pb = place(b, aspect, W, H);
       const text = (s) => s.place === 'name' || s.place === 'top';
       const ry = (s) => (text(s) ? 0 : s.spin * ((prog - s.start) / s.dur - .5));
-      const sway = lerp(text(a) ? .35 : 1, text(b) ? .35 : 1, e);
+      const still = (s) => (s.place === 'name' && nameHalf > 2 ? .1 : text(s) ? .35 : 1); // the one-line name is so wide that a small turn pushes it off centre
+      const sway = lerp(still(a), still(b), e);
       ptr.sx += ((ptr.on ? ptr.x : 0) - ptr.sx) * .06; ptr.sy += ((ptr.on ? ptr.y : 0) - ptr.sy) * .06;
       cloud.draw({
         from: ka.shape, to: kb.shape, mix: m, time: calm ? 0 : time, chaos: kb.w[0] < .2 ? .4 : .85,
@@ -245,7 +271,7 @@
   /* ---------- play / pause / seek ---------- */
   function setPlaying(on) {
     if (on && scrollY >= maxProg * unit - 4) { scrollTo(0, 0); prog = 0; }
-    playing = on; playY = scrollY; lastSet = -1;
+    playing = on; playY = scrollY; lastSet = -1; wake();
     html.classList.toggle('playing', on);
     pp.setAttribute('aria-label', on ? 'Pause' : 'Play');
   }
@@ -258,6 +284,7 @@
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); seekTo(prog / maxProg + (e.key === 'ArrowRight' ? .03 : -.03)); }
   });
   addEventListener('keydown', (e) => {
+    if (document.querySelector('dialog[open]')) return;
     if (e.code === 'Space' && !/^(A|BUTTON)$/.test(document.activeElement.tagName) && document.activeElement !== seek) { e.preventDefault(); setPlaying(!playing); }
   });
   ['wheel', 'touchmove'].forEach((ev) => addEventListener(ev, () => { if (playing) setPlaying(false); }, { passive: true }));
@@ -270,6 +297,8 @@
   addEventListener('touchmove', (e) => point(e.touches[0].clientX, e.touches[0].clientY), { passive: true });
   addEventListener('touchend', () => { ptr.on = false; }, { passive: true });
   document.addEventListener('pointerleave', () => { ptr.on = false; });
+
+  addEventListener('film:pause', () => { if (playing) setPlaying(false); });
 
   let rt = 0;
   addEventListener('resize', () => {
@@ -285,6 +314,9 @@
   /* ---------- go ---------- */
   if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
   const fonts = document.fonts && document.fonts.load ? Promise.all([document.fonts.load('900 100px Anybody'), document.fonts.load('italic 400 40px Fraunces')]) : Promise.resolve();
-  const begin = () => { layout(); buildShapes(); html.classList.add('ready'); requestAnimationFrame(update); };
+  const begin = () => { 
+    layout(); buildShapes(); html.classList.add('ready'); wake();
+    if (cloud) requestAnimationFrame(() => requestAnimationFrame(() => html.classList.add('cloud-on'))); // particles are up: the text name steps back
+  };
   Promise.race([fonts, new Promise((r) => setTimeout(r, 3000))]).then(begin, begin);
 })();
